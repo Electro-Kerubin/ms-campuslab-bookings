@@ -29,19 +29,45 @@ spring:
     locations: classpath:db/migration
 
   # --- Kafka: publicamos eventos en bookings.events ---
+  # Toda la configuración del cliente está aquí; los tópicos (particiones, réplicas, retención) más abajo en
+  # campuslab.kafka.topics y se declaran en KafkaTopicConfig.
   kafka:
+    # Varios brokers separados por coma: si uno cae, el cliente usa los otros para descubrir el clúster.
+    # Clúster del proyecto desde el host: localhost:9092,localhost:9093,localhost:9094
     bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
-    producer:
-      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+    # Al arrancar, Spring crea los tópicos declarados (KafkaTopicConfig). Si no hay brokers, que no demore el arranque 30 s:
+    # la app arranca igual y los reintenta el primer uso.
+    admin:
+      operation-timeout: 5s
+      close-timeout: 5s
       properties:
+        default.api.timeout.ms: 5000
+        request.timeout.ms: 5000
+
+    producer:
+      client-id: ms-campuslab-bookings
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      # Serializamos el envelope (DTO tipado) a JSON
+      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
+      # all = el líder espera a las réplicas sincronizadas (min.insync.replicas): un evento confirmado no se pierde
+      acks: all
+      retries: 2147483647          # reintenta ante fallos transitorios, acotado por delivery.timeout.ms
+      compression-type: snappy     # comprime cada lote: menos red y disco, poco CPU
+      batch-size: 32768            # 32 KB: agrupa mensajes en un mismo envío (default 16 KB)
+      properties:
+        enable.idempotence: true   # un reintento nunca duplica el evento en el broker
+        max.in.flight.requests.per.connection: 5   # máximo que permite la idempotencia sin perder el orden
+        linger.ms: 20              # espera hasta 20 ms para llenar el lote (default 0: un envío por mensaje)
+        delivery.timeout.ms: 30000 # tiempo total para entregar (incluye reintentos) antes de declarar el envío fallido
+        request.timeout.ms: 10000
+        # El tipo Java del evento NO viaja en un header: cada consumidor lee el JSON con su propio DTO
+        spring.json.add.type.headers: false
         # Si el broker no está disponible, KafkaProducer.send() bloquea por
         # defecto hasta 60s (max.block.ms) esperando metadata antes de
         # fallar. Lo bajamos a 3s para que, en dev sin Kafka levantado, el
         # error de publicación de evento se resuelva rápido en vez de colgar
         # la request de creación/actualización de la reserva.
         max.block.ms: 3000
-      # Serializamos el envelope a JSON
-      value-serializer: org.springframework.kafka.support.serializer.JsonSerializer
 
   # --- RabbitMQ: publicamos comandos a las colas cmd.* ---
   rabbitmq:
@@ -62,6 +88,20 @@ spring:
           issuer-uri: https://login.microsoftonline.com/${TENANT_ID:changeme}/v2.0
 
 campuslab:
+  # ---------------------------------------------------------------------------
+  # Tópicos Kafka de este servicio (CONTEXT.md §9). Ver KafkaTopicsProperties / KafkaTopicConfig.
+  # ---------------------------------------------------------------------------
+  kafka:
+    topics:
+      # 3 con el clúster del proyecto (3 brokers). Con el Kafka de desarrollo de 1 broker: KAFKA_TOPIC_REPLICAS=1
+      replicas: ${KAFKA_TOPIC_REPLICAS:3}
+      min-insync-replicas: ${KAFKA_TOPIC_MIN_ISR:2}
+      bookings-events:
+        name: bookings.events
+        partitions: 3              # hasta 3 consumidores en paralelo por grupo (audit-group, report-group)
+        cleanup-policy: delete
+        retention-ms: 604800000    # 7 días
+
   # ms-campuslab-catalog: al aprobar / devolver / cancelar una reserva se mueve el stock del equipo allá.
   catalog:
     base-url: ${CATALOG_URL:http://localhost:8082}

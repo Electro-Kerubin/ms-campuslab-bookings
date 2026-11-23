@@ -244,3 +244,40 @@ src/
 
 **Última actualización:** *(actualizar en cada cambio relevante)*
 # ms-campuslab-bookings
+
+---
+
+## 🧾 Mensajería: Kafka y RabbitMQ
+
+Cada cambio de estado de una reserva emite **dos cosas independientes**, y cada una es *best-effort* (si el broker no responde, el cambio de
+estado de la reserva **no** se cae):
+
+| | Qué | Dónde | Para quién |
+|---|---|---|---|
+| **Evento** | "la reserva 7 pasó a APROBADA" | **Kafka** `bookings.events` | `ms-campuslab-audit` y `ms-campuslab-report` (cada uno con su consumer group) |
+| **Comando** | "envía este correo", "genera este PDF" | **RabbitMQ** `cmd.direct` / `cmd.topic` | `ms-campuslab-notify` |
+
+Kafka complementa a RabbitMQ sin tocar sus colas, exchanges ni DLQ: son plataformas con trabajos distintos (el evento se conserva y lo leen
+varios; el comando lo procesa uno y se borra).
+
+### Productor Kafka (`messaging/producer/BookingEventProducer`)
+
+- **DTO tipado**: `EventEnvelope<BookingEventPayload>` (`type`, `eventId`, `timestamp`, `traceId`, `correlationId` + el payload con la reserva
+  y el actor). `JsonSerializer` sin header de tipo Java: cada consumidor lee el JSON con su propio DTO.
+- **Clave = `bookingId`**: todos los eventos de una reserva caen en la misma partición, así se procesan en orden.
+- **Headers** de Kafka con `eventType`, `eventId`, `traceId` y `correlationId`: los consumidores los ponen en el log sin abrir el JSON.
+- **Garantías** (`spring.kafka.producer`): `acks=all` + idempotencia (un evento confirmado no se pierde ni se duplica), `retries`, `snappy`,
+  `linger.ms=20`, `batch.size=32 KB` (menos viajes de red). `max.block.ms=3000` para no colgar la petición si no hay broker.
+- **Tópico declarado** (`config/KafkaTopicConfig`, valores en `campuslab.kafka.topics`): `bookings.events` · 3 particiones · 3 réplicas ·
+  `min.insync.replicas=2` · `cleanup.policy=delete` · 7 días. Con un Kafka de un solo broker: `KAFKA_TOPIC_REPLICAS=1`.
+
+| Variable | Por defecto | Uso |
+|---|---|---|
+| `KAFKA_BOOTSTRAP_SERVERS` | `localhost:9092` | Kafka (varios brokers separados por coma) |
+| `KAFKA_TOPIC_REPLICAS` / `KAFKA_TOPIC_MIN_ISR` | `3` / `2` | Réplicas de `bookings.events` (1 con un solo broker) |
+
+### Tests
+
+`mvn test`. `BookingEventProducerBrokerTest` corre el productor contra un broker Kafka real **embebido** (sin Docker) con el `application.yml`
+real: configuración efectiva del cliente, tópico creado con sus particiones y configuración, y el evento recibido con su clave, headers y JSON.
+
