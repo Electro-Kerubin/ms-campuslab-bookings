@@ -1,31 +1,41 @@
 package org.campuslab.bookings.messaging.producer;
 
+import java.nio.charset.StandardCharsets;
+
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.campuslab.bookings.config.KafkaTopicsProperties;
 import org.campuslab.bookings.entity.Booking;
 import org.campuslab.bookings.entity.BookingStatus;
+import org.campuslab.bookings.messaging.event.BookingEventPayload;
 import org.campuslab.bookings.security.Actor;
 import org.campuslab.bookings.security.ActorProvider;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.stereotype.Component;
 
-import java.util.HashMap;
-import java.util.Map;
-
 /**
- * Publica eventos de reserva al tópico Kafka "bookings.events".
+ * Publica eventos de reserva al tópico Kafka "bookings.events" (nombre en campuslab.kafka.topics).
  * Esos eventos son la fuente de verdad para ms-report y ms-audit,
  * por eso se envían DESPUÉS de guardar el cambio en la base de datos.
+ *
+ * Garantías del productor (ver spring.kafka.producer en application.yml): acks=all + idempotencia = un evento se
+ * confirma solo cuando las réplicas sincronizadas lo tienen y un reintento nunca lo duplica.
  */
 @Component
 @RequiredArgsConstructor
 @Slf4j
 public class BookingEventProducer {
 
-    public static final String TOPIC = "bookings.events";
+    // Headers de Kafka con la trazabilidad del evento: los consumidores los ponen en el log (MDC) sin abrir el JSON
+    public static final String HEADER_EVENT_TYPE = "eventType";
+    public static final String HEADER_EVENT_ID = "eventId";
+    public static final String HEADER_TRACE_ID = "traceId";
+    public static final String HEADER_CORRELATION_ID = "correlationId";
 
     private final KafkaTemplate<String, Object> kafkaTemplate;
     private final ActorProvider actorProvider;
+    private final KafkaTopicsProperties topics;
 
     // Publica un evento del tipo "BOOKING_<NUEVO_ESTADO>" con los datos de la reserva
     //
@@ -34,38 +44,40 @@ public class BookingEventProducer {
     // negocio que lo dispara (crear/cambiar estado de una reserva). Kafka
     // es la fuente de verdad para report/audit, no para bookings mismo.
     public void publishBookingEvent(Booking booking, BookingStatus nuevoEstado) {
-        Map<String, Object> payload = new HashMap<>();
-        payload.put("bookingId", booking.getId());
-        payload.put("resourceId", booking.getResourceId());
-        payload.put("studentEmail", booking.getStudentEmail());
-        payload.put("status", nuevoEstado.name());
-        payload.put("startTime", booking.getStartTime().toString());
-        payload.put("endTime", booking.getEndTime().toString());
-
         // Quién ejecutó la acción y desde dónde: lo necesita ms-campuslab-audit (trazabilidad)
-        Actor actor = currentActor();
-        payload.put("actorEmail", actor.email());
-        payload.put("actorName", actor.name());
-        payload.put("actorRole", actor.role());
-        payload.put("clientIp", actor.ip());
-
-        EventEnvelope envelope = EventEnvelope.of("BOOKING_" + nuevoEstado.name(), payload);
+        BookingEventPayload payload = BookingEventPayload.of(booking, nuevoEstado, currentActor());
+        EventEnvelope<BookingEventPayload> envelope = EventEnvelope.of("BOOKING_" + nuevoEstado.name(), payload);
+        String topic = topics.bookingsEvents().name();
 
         try {
             // Usamos el bookingId como clave para que todos los eventos
             // de una misma reserva caigan en la misma partición (orden garantizado).
-            kafkaTemplate.send(TOPIC, String.valueOf(booking.getId()), envelope)
+            ProducerRecord<String, Object> record =
+                    new ProducerRecord<>(topic, null, String.valueOf(booking.getId()), envelope);
+            addHeader(record, HEADER_EVENT_TYPE, envelope.type());
+            addHeader(record, HEADER_EVENT_ID, envelope.eventId());
+            addHeader(record, HEADER_TRACE_ID, envelope.traceId());
+            addHeader(record, HEADER_CORRELATION_ID, envelope.correlationId());
+
+            kafkaTemplate.send(record)
                     .exceptionally(ex -> {
-                        log.warn("No se pudo publicar evento Kafka (bookingId={}, type={}): {}",
-                                booking.getId(), envelope.type(), ex.getMessage());
+                        log.warn("No se pudo publicar evento Kafka (bookingId={}, type={}, traceId={}): {}",
+                                booking.getId(), envelope.type(), envelope.traceId(), ex.getMessage());
                         return null;
                     });
-            log.info("Evento Kafka encolado en {}: type={}, bookingId={}", TOPIC, envelope.type(), booking.getId());
+            log.info("Evento Kafka encolado en {}: type={}, bookingId={}, traceId={}",
+                    topic, envelope.type(), booking.getId(), envelope.traceId());
         } catch (Exception ex) {
             // send() puede lanzar de forma síncrona (ej: no logra obtener
             // metadata del cluster dentro de max.block.ms).
             log.warn("No se pudo encolar evento Kafka (bookingId={}, type={}): {}",
                     booking.getId(), envelope.type(), ex.getMessage());
+        }
+    }
+
+    private static void addHeader(ProducerRecord<String, Object> record, String name, String value) {
+        if (value != null) {
+            record.headers().add(name, value.getBytes(StandardCharsets.UTF_8));
         }
     }
 

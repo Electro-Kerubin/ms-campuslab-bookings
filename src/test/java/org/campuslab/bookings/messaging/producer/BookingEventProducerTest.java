@@ -3,17 +3,20 @@ package org.campuslab.bookings.messaging.producer;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.concurrent.CompletableFuture;
 
+import org.apache.kafka.clients.producer.ProducerRecord;
+import org.campuslab.bookings.config.KafkaTopicsProperties;
+import org.campuslab.bookings.config.KafkaTopicsProperties.TopicSpec;
 import org.campuslab.bookings.entity.Booking;
 import org.campuslab.bookings.entity.BookingStatus;
+import org.campuslab.bookings.messaging.event.BookingEventPayload;
 import org.campuslab.bookings.security.Actor;
 import org.campuslab.bookings.security.ActorProvider;
 import org.junit.jupiter.api.BeforeEach;
@@ -22,7 +25,7 @@ import org.mockito.ArgumentCaptor;
 import org.springframework.kafka.core.KafkaTemplate;
 import org.springframework.kafka.support.SendResult;
 
-/** El evento que consume ms-campuslab-audit lleva la reserva Y quién ejecutó la acción. */
+/** El evento que consumen audit y report lleva la reserva Y quién ejecutó la acción, tipado y con trazabilidad. */
 @SuppressWarnings("unchecked")
 class BookingEventProducerTest {
 
@@ -32,9 +35,12 @@ class BookingEventProducerTest {
 
     @BeforeEach
     void setUp() {
-        when(kafkaTemplate.send(anyString(), anyString(), any()))
+        when(kafkaTemplate.send(any(ProducerRecord.class)))
                 .thenReturn(CompletableFuture.<SendResult<String, Object>>completedFuture(null));
-        producer = new BookingEventProducer(kafkaTemplate, actorProvider);
+        // nombre inventado a propósito: prueba que el productor no tiene el tópico escrito a mano
+        KafkaTopicsProperties topics = new KafkaTopicsProperties((short) 3, (short) 2,
+                new TopicSpec("eventos.de.prueba", 3, "delete", 604_800_000L));
+        producer = new BookingEventProducer(kafkaTemplate, actorProvider, topics);
     }
 
     @Test
@@ -43,27 +49,37 @@ class BookingEventProducerTest {
 
         producer.publishBookingEvent(reserva(), BookingStatus.APROBADA);
 
-        EventEnvelope envelope = enviado();
+        EventEnvelope<BookingEventPayload> envelope = enviado().value();
         assertThat(envelope.type()).isEqualTo("BOOKING_APROBADA");
         assertThat(envelope.eventId()).isNotBlank();
-        assertThat(envelope.payload())
-                .containsEntry("bookingId", 7L)
-                .containsEntry("resourceId", 3L)
-                .containsEntry("studentEmail", "alumno@duocuc.cl")
-                .containsEntry("status", "APROBADA")
-                .containsEntry("actorEmail", "tec@duocuc.cl")
-                .containsEntry("actorName", "Rodrigo Muñoz")
-                .containsEntry("actorRole", "TECNICO")
-                .containsEntry("clientIp", "200.1.2.3");
+        assertThat(envelope.payload()).isEqualTo(new BookingEventPayload(
+                7L, 3L, "alumno@duocuc.cl", "APROBADA", "2026-10-20T10:00", "2026-10-20T12:00",
+                "tec@duocuc.cl", "Rodrigo Muñoz", "TECNICO", "200.1.2.3"));
     }
 
     @Test
-    void laClaveEsElBookingIdParaConservarElOrdenPorReserva() {
+    void elTopicoSaleDeLaConfiguracionYLaClaveEsElBookingIdParaConservarElOrdenPorReserva() {
         when(actorProvider.current()).thenReturn(Actor.unknown());
 
         producer.publishBookingEvent(reserva(), BookingStatus.SOLICITADA);
 
-        verify(kafkaTemplate).send(eq("bookings.events"), eq("7"), any());
+        ProducerRecord<String, EventEnvelope<BookingEventPayload>> record = enviado();
+        assertThat(record.topic()).isEqualTo("eventos.de.prueba");
+        assertThat(record.key()).isEqualTo("7");
+    }
+
+    @Test
+    void laTrazabilidadViajaTambienEnLosHeadersDeKafka() {
+        when(actorProvider.current()).thenReturn(Actor.unknown());
+
+        producer.publishBookingEvent(reserva(), BookingStatus.EN_USO);
+
+        ProducerRecord<String, EventEnvelope<BookingEventPayload>> record = enviado();
+        EventEnvelope<BookingEventPayload> envelope = record.value();
+        assertThat(header(record, "eventType")).isEqualTo("BOOKING_EN_USO");
+        assertThat(header(record, "eventId")).isEqualTo(envelope.eventId());
+        assertThat(header(record, "traceId")).isEqualTo(envelope.traceId());
+        assertThat(header(record, "correlationId")).isEqualTo(envelope.correlationId());
     }
 
     @Test
@@ -72,21 +88,38 @@ class BookingEventProducerTest {
 
         assertThatCode(() -> producer.publishBookingEvent(reserva(), BookingStatus.CANCELADA)).doesNotThrowAnyException();
 
-        assertThat(enviado().payload()).containsEntry("actorEmail", null).containsEntry("status", "CANCELADA");
+        BookingEventPayload payload = enviado().value().payload();
+        assertThat(payload.actorEmail()).isNull();
+        assertThat(payload.status()).isEqualTo("CANCELADA");
     }
 
     @Test
     void siKafkaFallaLaOperacionDeNegocioNoSeCae() {
         when(actorProvider.current()).thenReturn(Actor.unknown());
-        when(kafkaTemplate.send(anyString(), anyString(), any())).thenThrow(new IllegalStateException("broker caído"));
+        when(kafkaTemplate.send(any(ProducerRecord.class))).thenThrow(new IllegalStateException("broker caído"));
 
         assertThatCode(() -> producer.publishBookingEvent(reserva(), BookingStatus.APROBADA)).doesNotThrowAnyException();
     }
 
-    private EventEnvelope enviado() {
-        ArgumentCaptor<Object> message = ArgumentCaptor.forClass(Object.class);
-        verify(kafkaTemplate).send(eq("bookings.events"), anyString(), message.capture());
-        return (EventEnvelope) message.getValue();
+    @Test
+    void siElEnvioAsincronoFallaSoloSeRegistraYNoSeLanzaNada() {
+        when(actorProvider.current()).thenReturn(Actor.unknown());
+        when(kafkaTemplate.send(any(ProducerRecord.class)))
+                .thenReturn(CompletableFuture.<SendResult<String, Object>>failedFuture(new IllegalStateException("sin líder")));
+
+        assertThatCode(() -> producer.publishBookingEvent(reserva(), BookingStatus.APROBADA)).doesNotThrowAnyException();
+    }
+
+    private ProducerRecord<String, EventEnvelope<BookingEventPayload>> enviado() {
+        ArgumentCaptor<ProducerRecord<String, Object>> record = ArgumentCaptor.forClass(ProducerRecord.class);
+        verify(kafkaTemplate).send(record.capture());
+        ProducerRecord<String, Object> sent = record.getValue();
+        return new ProducerRecord<>(sent.topic(), sent.partition(), sent.key(),
+                (EventEnvelope<BookingEventPayload>) sent.value(), sent.headers());
+    }
+
+    private static String header(ProducerRecord<?, ?> record, String name) {
+        return new String(record.headers().lastHeader(name).value(), StandardCharsets.UTF_8);
     }
 
     private static Booking reserva() {

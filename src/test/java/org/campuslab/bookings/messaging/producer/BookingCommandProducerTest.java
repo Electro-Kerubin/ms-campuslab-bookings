@@ -9,6 +9,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
 import java.time.LocalDateTime;
+import java.util.Map;
 
 import org.campuslab.bookings.config.MessagingProperties;
 import org.campuslab.bookings.config.MessagingProperties.Exchanges;
@@ -47,7 +48,7 @@ class BookingCommandProducerTest {
     void elComandoDeEmailVaAlExchangeDirectConLaRoutingKeyConfigurada() {
         producer.sendEmailCommand(reserva(), "Tu reserva fue APROBADA");
 
-        EventEnvelope envelope = published("x.direct", "a.send");
+        EventEnvelope<Map<String, Object>> envelope = published("x.direct", "a.send");
         assertThat(envelope.type()).isEqualTo("a.send");
         assertThat(envelope.eventId()).isNotBlank();
         assertThat(envelope.timestamp()).isNotNull();
@@ -86,7 +87,7 @@ class BookingCommandProducerTest {
     void elValeDeRetiroVaPorElExchangeTopicConLaClaveDelSubtipo() {
         producer.sendVoucherCommand(reserva(), "VALE_RETIRO");
 
-        EventEnvelope envelope = published("x.topic", "c.retiro");
+        EventEnvelope<Map<String, Object>> envelope = published("x.topic", "c.retiro");
         assertThat(envelope.type()).isEqualTo("c.retiro");
         assertThat(envelope.payload())
                 .containsEntry("bookingId", 7L)
@@ -136,11 +137,12 @@ class BookingCommandProducerTest {
         assertThatCode(() -> producer.sendEmailCommand(reserva(), "x")).doesNotThrowAnyException();
     }
 
-    private EventEnvelope published(String exchange, String routingKey) {
+    @SuppressWarnings("unchecked")
+    private EventEnvelope<Map<String, Object>> published(String exchange, String routingKey) {
         ArgumentCaptor<Object> message = ArgumentCaptor.forClass(Object.class);
         verify(rabbitTemplate).convertAndSend(org.mockito.ArgumentMatchers.eq(exchange),
                 org.mockito.ArgumentMatchers.eq(routingKey), message.capture());
-        return (EventEnvelope) message.getValue();
+        return (EventEnvelope<Map<String, Object>>) message.getValue();
     }
 
     private static Booking reserva() {

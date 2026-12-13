@@ -328,7 +328,9 @@ class BookingServiceTest {
 
         service.create(request("juan@uni.cl"), null);
 
-        verifyNoInteractions(stockClient);
+        // Solo consulta que el recurso exista; no toma ni libera unidades
+        verify(stockClient).exists(10L);
+        verifyNoMoreInteractions(stockClient);
     }
 
     // ---------- MÁQUINA DE ESTADOS: transiciones inválidas (regla clave del negocio) ----------
