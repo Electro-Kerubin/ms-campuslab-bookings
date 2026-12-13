@@ -63,9 +63,10 @@ public class BookingService {
     /**
      * Crea una reserva nueva. Siempre nace en SOLICITADA.
      * El email del estudiante puede venir en el body o tomarse del JWT.
+     * El nombre del JWT solo se guarda si la reserva es para quien la crea.
      */
     @Transactional
-    public BookingResponse create(BookingRequest request, String emailDesdeJwt) {
+    public BookingResponse create(BookingRequest request, String emailDesdeJwt, String nombreDesdeJwt) {
         // Validación de negocio: el fin debe ser posterior al inicio
         if (!request.endTime().isAfter(request.startTime())) {
             throw new IllegalArgumentException("endTime debe ser posterior a startTime");
@@ -94,11 +95,17 @@ public class BookingService {
         // Prioridad: lo que envía el body, si no, el email del token
         String studentEmail = request.studentEmail() != null ? request.studentEmail() : emailDesdeJwt;
 
-        Booking booking = mapper.toEntity(request, studentEmail);
+        String studentName = studentEmail != null && studentEmail.equalsIgnoreCase(emailDesdeJwt)
+                ? nombreDesdeJwt : null;
+
+        Booking booking = mapper.toEntity(request, studentEmail, studentName);
         Booking guardada = repository.save(booking);
 
         // El evento "se solicitó una reserva" alimenta report y audit por Kafka
         kafkaProducer.publishBookingEvent(guardada, BookingStatus.SOLICITADA);
+
+        // Correo con los datos y el QR, para no tener que iniciar sesión al retirar
+        rabbitProducer.sendEmailCommand(guardada, "Tu reserva fue registrada");
 
         log.info("Reserva creada id={} para resourceId={}", guardada.getId(), guardada.getResourceId());
         return mapper.toResponse(guardada);

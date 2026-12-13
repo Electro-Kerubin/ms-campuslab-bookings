@@ -30,6 +30,9 @@ public class Booking {
     @Column(name = "student_email", nullable = false)
     private String studentEmail;
 
+    @Column(name = "student_name")
+    private String studentName;
+
     // Motivo académico de la reserva (ej: práctica de física)
     @Column(name = "purpose", nullable = false, length = 500)
     private String purpose;
