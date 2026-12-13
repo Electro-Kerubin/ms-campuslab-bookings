@@ -70,12 +70,27 @@ class BookingControllerTest {
     // Respuesta de ejemplo que devuelven los mocks del service
     private BookingResponse respuestaEjemplo() {
         return new BookingResponse(
-                1L, 10L, "juan@uni.cl", "Práctica de física",
+                1L, 10L, "juan@uni.cl", "Juan Pérez", "Práctica de física",
                 LocalDateTime.of(2026, 9, 10, 10, 0),
                 LocalDateTime.of(2026, 9, 10, 12, 0),
                 "SOLICITADA",
                 LocalDateTime.of(2026, 9, 9, 9, 0),
                 LocalDateTime.of(2026, 9, 9, 9, 0));
+    }
+
+    @Test
+    void nombreDeQuienReserva_soloLoVenElDuenoElTecnicoYElAdmin() throws Exception {
+        when(service.getById(1L)).thenReturn(respuestaEjemplo());
+
+        mockMvc.perform(get("/api/bookings/1")
+                        .with(jwt().jwt(t -> t.claim("email", "otro@uni.cl").claim("roles", java.util.List.of("ESTUDIANTE")))))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.studentName").doesNotExist());
+        mockMvc.perform(get("/api/bookings/1").with(jwt().jwt(t -> t.claim("email", "JUAN@uni.cl"))))
+                .andExpect(jsonPath("$.studentName").value("Juan Pérez"));
+        mockMvc.perform(get("/api/bookings/1")
+                        .with(jwt().jwt(t -> t.claim("roles", java.util.List.of("TECNICO")))))
+                .andExpect(jsonPath("$.studentName").value("Juan Pérez"));
     }
 
     // ---------- Seguridad ----------
@@ -101,7 +116,7 @@ class BookingControllerTest {
 
     @Test
     void crearConRolEstudiante_retorna201() throws Exception {
-        when(service.create(any(), eq("juan@uni.cl"))).thenReturn(respuestaEjemplo());
+        when(service.create(any(), eq("juan@uni.cl"), any())).thenReturn(respuestaEjemplo());
 
         mockMvc.perform(post("/api/bookings")
                         .with(jwt().jwt(t -> t.claim("email", "juan@uni.cl"))
@@ -155,7 +170,7 @@ class BookingControllerTest {
     @Test
     void crearConFechasInvalidas_retorna400() throws Exception {
         // Regla de negocio del service: end debe ser posterior a start
-        when(service.create(any(), any()))
+        when(service.create(any(), any(), any()))
                 .thenThrow(new IllegalArgumentException("endTime debe ser posterior a startTime"));
 
         mockMvc.perform(post("/api/bookings")

@@ -40,14 +40,16 @@ public class BookingController {
     public ResponseEntity<BookingResponse> create(@Valid @RequestBody BookingRequest request,
                                                   @AuthenticationPrincipal Jwt jwt) {
         String emailDesdeJwt = extraerEmail(jwt);
-        BookingResponse creada = service.create(request, emailDesdeJwt);
+        String nombreDesdeJwt = jwt == null ? null : jwt.getClaimAsString("name");
+        BookingResponse creada = service.create(request, emailDesdeJwt, nombreDesdeJwt);
         return ResponseEntity.status(HttpStatus.CREATED).body(creada);
     }
 
     // Consulta una reserva por id
     @GetMapping("/{id}")
-    public ResponseEntity<BookingResponse> getById(@PathVariable Long id) {
-        return ResponseEntity.ok(service.getById(id));
+    public ResponseEntity<BookingResponse> getById(@PathVariable Long id,
+                                                   @AuthenticationPrincipal Jwt jwt) {
+        return ResponseEntity.ok(visiblePara(service.getById(id), jwt));
     }
 
     // Lista con filtros opcionales: /api/bookings?status=APROBADA&from=2026-09-01T00:00&to=2026-09-30T23:59
@@ -55,8 +57,11 @@ public class BookingController {
     public ResponseEntity<List<BookingResponse>> findByFilters(
             @RequestParam(required = false) BookingStatus status,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime from,
-            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime to) {
-        return ResponseEntity.ok(service.findByFilters(status, from, to));
+            @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime to,
+            @AuthenticationPrincipal Jwt jwt) {
+        return ResponseEntity.ok(service.findByFilters(status, from, to).stream()
+                .map(reserva -> visiblePara(reserva, jwt))
+                .toList());
     }
 
     // Cambio de estado: solo el técnico o el admin pueden aprobar/preparar/devolver
@@ -67,6 +72,19 @@ public class BookingController {
         // Convertimos el string del body al enum; si es inválido lanza IllegalArgumentException (400)
         BookingStatus nuevoEstado = BookingStatus.valueOf(request.status().trim().toUpperCase());
         return ResponseEntity.ok(service.updateStatus(id, nuevoEstado));
+    }
+
+    // El nombre de otra persona solo lo ven el técnico y el admin
+    private BookingResponse visiblePara(BookingResponse reserva, Jwt jwt) {
+        if (jwt != null) {
+            List<String> roles = jwt.getClaimAsStringList("roles");
+            if (roles != null && roles.stream().anyMatch(r -> r.equalsIgnoreCase("TECNICO") || r.equalsIgnoreCase("ADMIN"))) {
+                return reserva;
+            }
+            String email = extraerEmail(jwt);
+            if (email != null && email.equalsIgnoreCase(reserva.studentEmail())) return reserva;
+        }
+        return reserva.sinNombre();
     }
 
     // Azure AD pone el correo en "email" o en "preferred_username" según la configuración

@@ -2,6 +2,7 @@ package org.campuslab.bookings.messaging.producer;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.campuslab.bookings.client.CatalogStockClient;
 import org.campuslab.bookings.config.MessagingProperties;
 import org.campuslab.bookings.entity.Booking;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
@@ -36,6 +37,7 @@ public class BookingCommandProducer {
 
     private final RabbitTemplate rabbitTemplate;
     private final MessagingProperties properties;
+    private final CatalogStockClient catalog;
 
     // Comando: notificar por email al estudiante un cambio de estado de su reserva
     public void sendEmailCommand(Booking booking, String motivo) {
@@ -44,6 +46,11 @@ public class BookingCommandProducer {
         payload.put("to", booking.getStudentEmail());
         payload.put("status", booking.getStatus().name());
         payload.put("motivo", motivo);
+        payload.put("studentName", booking.getStudentName());
+        payload.put("resourceName", catalog.name(booking.getResourceId()).orElse(null));
+        payload.put("startTime", String.valueOf(booking.getStartTime()));
+        payload.put("endTime", String.valueOf(booking.getEndTime()));
+        payload.put("purpose", booking.getPurpose());
 
         publishDirect(properties.queues().email().directRoutingKey(), payload);
     }

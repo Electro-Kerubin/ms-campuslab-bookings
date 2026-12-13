@@ -92,13 +92,14 @@ class BookingServiceTest {
     void crearReserva_naceEnSolicitada_yPublicaEventoKafka() {
         mockearSave();
 
-        BookingResponse respuesta = service.create(request("juan@uni.cl"), null);
+        BookingResponse respuesta = service.create(request("juan@uni.cl"), null, null);
 
         // La reserva siempre nace en SOLICITADA
         assertThat(respuesta.status()).isEqualTo("SOLICITADA");
 
         // El evento a Kafka debe haberse publicado una vez
         verify(kafkaProducer, times(1)).publishBookingEvent(any(Booking.class), eq(BookingStatus.SOLICITADA));
+        verify(rabbitProducer).sendEmailCommand(any(), eq("Tu reserva fue registrada"));
     }
 
     @Test
@@ -108,7 +109,7 @@ class BookingServiceTest {
                 LocalDateTime.now().plusDays(1).withHour(12).withMinute(0),  // start 12:00
                 LocalDateTime.now().plusDays(1).withHour(10).withMinute(0)); // end 10:00 (¡antes!)
 
-        assertThatThrownBy(() -> service.create(mala, null))
+        assertThatThrownBy(() -> service.create(mala, null, null))
                 .isInstanceOf(IllegalArgumentException.class)
                 .hasMessageContaining("endTime debe ser posterior a startTime");
 
@@ -120,7 +121,7 @@ class BookingServiceTest {
     void crearReserva_sinEmailEnBody_usaElDelJwt() {
         mockearSave();
 
-        service.create(request(null), "pedro@uni.cl");
+        service.create(request(null), "pedro@uni.cl", "Pedro Soto");
 
         // Capturamos la entidad que se mandó a guardar para revisar el email elegido
         ArgumentCaptor<Booking> captor = ArgumentCaptor.forClass(Booking.class);
@@ -326,7 +327,7 @@ class BookingServiceTest {
     void crearReserva_noTocaElStockHastaQueSeApruebe() {
         mockearSave();
 
-        service.create(request("juan@uni.cl"), null);
+        service.create(request("juan@uni.cl"), null, null);
 
         // Solo consulta que el recurso exista; no toma ni libera unidades
         verify(stockClient).exists(10L);
