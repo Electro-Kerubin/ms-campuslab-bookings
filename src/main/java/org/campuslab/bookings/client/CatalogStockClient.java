@@ -84,6 +84,22 @@ public class CatalogStockClient {
         }
     }
 
+    /** Nombre del recurso para mostrarlo en el correo. Es un adorno: si el catálogo falla, queda vacío. */
+    public Optional<String> name(Long resourceId) {
+        try {
+            String body = catalogRestClient.get()
+                    .uri("/api/catalog/resources/{resourceId}", resourceId)
+                    .headers(headers -> bearerToken().ifPresent(headers::setBearerAuth))
+                    .retrieve()
+                    .body(String.class);
+            if (body == null) return Optional.empty();
+            return Optional.ofNullable(JSON.readTree(body).path("name").asText(null));
+        } catch (IOException | RuntimeException ex) {
+            log.warn("No se pudo obtener el nombre del recurso {}: {}", resourceId, ex.getMessage());
+            return Optional.empty();
+        }
+    }
+
     private void call(HttpMethod method, Long resourceId, Long bookingId, boolean failIfResourceMissing) {
         try {
             catalogRestClient.method(method)

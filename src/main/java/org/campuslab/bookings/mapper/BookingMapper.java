@@ -16,10 +16,11 @@ import java.time.LocalDateTime;
 public class BookingMapper {
 
     // DTO de entrada -> nueva entidad (siempre nace en estado SOLICITADA)
-    public Booking toEntity(BookingRequest request, String studentEmail) {
+    public Booking toEntity(BookingRequest request, String studentEmail, String studentName) {
         return Booking.builder()
                 .resourceId(request.resourceId())
                 .studentEmail(studentEmail)
+                .studentName(studentName)
                 .purpose(request.purpose())
                 .startTime(request.startTime())
                 .endTime(request.endTime())
@@ -35,6 +36,7 @@ public class BookingMapper {
                 booking.getId(),
                 booking.getResourceId(),
                 booking.getStudentEmail(),
+                booking.getStudentName(),
                 booking.getPurpose(),
                 booking.getStartTime(),
                 booking.getEndTime(),

@@ -41,7 +41,8 @@ class BookingCommandProducerTest {
                         new Flow("q.c", "q.c.dlq", "c.gen", "c.*", "c.dlq")),
                 new Retention(1, 1, 1),
                 new Idempotency(1), "classic");
-        producer = new BookingCommandProducer(rabbitTemplate, properties);
+        producer = new BookingCommandProducer(rabbitTemplate, properties,
+                mock(org.campuslab.bookings.client.CatalogStockClient.class));
     }
 
     @Test
@@ -124,7 +125,8 @@ class BookingCommandProducerTest {
                         new Flow("q.c", "q.c.dlq", "c.gen", "c.#", "c.dlq")),
                 new Retention(1, 1, 1),
                 new Idempotency(1), "classic");
-        new BookingCommandProducer(rabbitTemplate, conPatronAbierto).sendVoucherCommand(reserva(), "VALE_RETIRO");
+        new BookingCommandProducer(rabbitTemplate, conPatronAbierto,
+                mock(org.campuslab.bookings.client.CatalogStockClient.class)).sendVoucherCommand(reserva(), "VALE_RETIRO");
 
         assertThat(published("x.direct", "c.gen").payload()).containsEntry("tipo", "VALE_RETIRO");
     }
