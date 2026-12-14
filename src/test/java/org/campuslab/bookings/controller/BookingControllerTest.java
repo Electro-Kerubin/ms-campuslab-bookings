@@ -24,6 +24,8 @@ import org.springframework.test.web.servlet.MockMvc;
 import java.time.LocalDateTime;
 import java.util.List;
 
+import static org.mockito.Mockito.verify;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
@@ -79,18 +81,49 @@ class BookingControllerTest {
     }
 
     @Test
-    void nombreDeQuienReserva_soloLoVenElDuenoElTecnicoYElAdmin() throws Exception {
+    void unaReservaAjena_soloLaVenElTecnicoYElAdmin() throws Exception {
         when(service.getById(1L)).thenReturn(respuestaEjemplo());
 
         mockMvc.perform(get("/api/bookings/1")
                         .with(jwt().jwt(t -> t.claim("email", "otro@uni.cl").claim("roles", java.util.List.of("ESTUDIANTE")))))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.studentName").doesNotExist());
+                .andExpect(status().isNotFound());
         mockMvc.perform(get("/api/bookings/1").with(jwt().jwt(t -> t.claim("email", "JUAN@uni.cl"))))
+                .andExpect(status().isOk())
                 .andExpect(jsonPath("$.studentName").value("Juan Pérez"));
         mockMvc.perform(get("/api/bookings/1")
                         .with(jwt().jwt(t -> t.claim("roles", java.util.List.of("TECNICO")))))
-                .andExpect(jsonPath("$.studentName").value("Juan Pérez"));
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void listar_elEstudianteSoloRecibeLasSuyas_yElAdminTodas() throws Exception {
+        when(service.findByFilters(any(), any(), any())).thenReturn(java.util.List.of(respuestaEjemplo()));
+
+        mockMvc.perform(get("/api/bookings")
+                        .with(jwt().jwt(t -> t.claim("email", "otro@uni.cl").claim("roles", java.util.List.of("ESTUDIANTE")))))
+                .andExpect(jsonPath("$.length()").value(0));
+        mockMvc.perform(get("/api/bookings").with(jwt().jwt(t -> t.claim("preferred_username", "juan@uni.cl"))))
+                .andExpect(jsonPath("$.length()").value(1));
+        mockMvc.perform(get("/api/bookings")
+                        .with(jwt().jwt(t -> t.claim("roles", java.util.List.of("ADMIN")))))
+                .andExpect(jsonPath("$.length()").value(1));
+    }
+
+    @Test
+    void crear_elEstudianteNoPuedeReservarANombreDeOtraPersona() throws Exception {
+        when(service.create(any(), any(), any())).thenReturn(respuestaEjemplo());
+
+        mockMvc.perform(post("/api/bookings")
+                        .with(jwt().jwt(t -> t.claim("email", "juan@uni.cl"))
+                                .authorities(new SimpleGrantedAuthority("ROLE_ESTUDIANTE")))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {"resourceId": 10, "studentEmail": "otro@uni.cl", "purpose": "Práctica",
+                                 "startTime": "2030-09-10T10:00:00", "endTime": "2030-09-10T12:00:00"}
+                                """))
+                .andExpect(status().isCreated());
+
+        verify(service).create(argThat(pedido -> pedido.studentEmail() == null), eq("juan@uni.cl"), any());
     }
 
     // ---------- Seguridad ----------
@@ -106,7 +139,7 @@ class BookingControllerTest {
         when(service.getById(1L)).thenReturn(respuestaEjemplo());
 
         mockMvc.perform(get("/api/bookings/1")
-                        .with(jwt())) // cualquier usuario autenticado puede consultar
+                        .with(jwt().jwt(t -> t.claim("email", "juan@uni.cl")))) // su dueño la consulta
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.id").value(1))
                 .andExpect(jsonPath("$.status").value("SOLICITADA"));
@@ -286,7 +319,7 @@ class BookingControllerTest {
 
         mockMvc.perform(get("/api/bookings")
                         .param("status", "APROBADA")
-                        .with(jwt()))
+                        .with(jwt().jwt(c -> c.claim("roles", java.util.List.of("TECNICO")))))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$").isArray())
                 .andExpect(jsonPath("$[0].status").value("SOLICITADA"));

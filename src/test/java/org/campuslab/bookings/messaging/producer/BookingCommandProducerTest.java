@@ -1,10 +1,8 @@
 package org.campuslab.bookings.messaging.producer;
 
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 
@@ -22,12 +20,12 @@ import org.campuslab.bookings.entity.BookingStatus;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
-import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.campuslab.bookings.messaging.outbox.OutboxWriter;
 
 /** El productor publica donde dice la configuración, con el envelope común y sin romper el flujo de negocio. */
 class BookingCommandProducerTest {
 
-    private final RabbitTemplate rabbitTemplate = mock(RabbitTemplate.class);
+    private final OutboxWriter outbox = mock(OutboxWriter.class);
     private BookingCommandProducer producer;
 
     @BeforeEach
@@ -41,7 +39,7 @@ class BookingCommandProducerTest {
                         new Flow("q.c", "q.c.dlq", "c.gen", "c.*", "c.dlq")),
                 new Retention(1, 1, 1),
                 new Idempotency(1), "classic");
-        producer = new BookingCommandProducer(rabbitTemplate, properties,
+        producer = new BookingCommandProducer(outbox, properties,
                 mock(org.campuslab.bookings.client.CatalogStockClient.class));
     }
 
@@ -75,12 +73,12 @@ class BookingCommandProducerTest {
         producer.sendEmailCommand(reserva(), "x");
         producer.sendPrepTicketCommand(reserva());
 
-        verify(rabbitTemplate).convertAndSend(org.mockito.ArgumentMatchers.eq("x.direct"),
-                org.mockito.ArgumentMatchers.eq("a.send"), any(Object.class));
-        verify(rabbitTemplate).convertAndSend(org.mockito.ArgumentMatchers.eq("x.direct"),
-                org.mockito.ArgumentMatchers.eq("b.ticket"), any(Object.class));
-        verify(rabbitTemplate, org.mockito.Mockito.never()).convertAndSend(
-                org.mockito.ArgumentMatchers.eq("x.topic"), anyString(), any(Object.class));
+        verify(outbox).rabbit(org.mockito.ArgumentMatchers.eq("x.direct"),
+                org.mockito.ArgumentMatchers.eq("a.send"), any());
+        verify(outbox).rabbit(org.mockito.ArgumentMatchers.eq("x.direct"),
+                org.mockito.ArgumentMatchers.eq("b.ticket"), any());
+        verify(outbox, org.mockito.Mockito.never()).rabbit(
+                org.mockito.ArgumentMatchers.eq("x.topic"), anyString(), any());
     }
 
     // El voucher tiene subtipos: va por el exchange TOPIC con la clave <prefijo del patrón>.<subtipo>.
@@ -109,8 +107,8 @@ class BookingCommandProducerTest {
             producer.sendVoucherCommand(reserva(), tipo);
         }
         ArgumentCaptor<String> keys = ArgumentCaptor.forClass(String.class);
-        verify(rabbitTemplate, org.mockito.Mockito.times(2)).convertAndSend(
-                org.mockito.ArgumentMatchers.eq("x.topic"), keys.capture(), any(Object.class));
+        verify(outbox, org.mockito.Mockito.times(2)).rabbit(
+                org.mockito.ArgumentMatchers.eq("x.topic"), keys.capture(), any());
         // "c.*" = prefijo + exactamente una palabra
         assertThat(keys.getAllValues()).allMatch(k -> k.matches("c\\.[^.]+"));
     }
@@ -125,24 +123,16 @@ class BookingCommandProducerTest {
                         new Flow("q.c", "q.c.dlq", "c.gen", "c.#", "c.dlq")),
                 new Retention(1, 1, 1),
                 new Idempotency(1), "classic");
-        new BookingCommandProducer(rabbitTemplate, conPatronAbierto,
+        new BookingCommandProducer(outbox, conPatronAbierto,
                 mock(org.campuslab.bookings.client.CatalogStockClient.class)).sendVoucherCommand(reserva(), "VALE_RETIRO");
 
         assertThat(published("x.direct", "c.gen").payload()).containsEntry("tipo", "VALE_RETIRO");
     }
 
-    @Test
-    void siRabbitMqNoEstaDisponibleElCambioDeEstadoDeLaReservaNoFalla() {
-        doThrow(new IllegalStateException("broker caído"))
-                .when(rabbitTemplate).convertAndSend(anyString(), anyString(), any(Object.class));
-
-        assertThatCode(() -> producer.sendEmailCommand(reserva(), "x")).doesNotThrowAnyException();
-    }
-
     @SuppressWarnings("unchecked")
     private EventEnvelope<Map<String, Object>> published(String exchange, String routingKey) {
-        ArgumentCaptor<Object> message = ArgumentCaptor.forClass(Object.class);
-        verify(rabbitTemplate).convertAndSend(org.mockito.ArgumentMatchers.eq(exchange),
+        ArgumentCaptor<EventEnvelope<?>> message = ArgumentCaptor.captor();
+        verify(outbox).rabbit(org.mockito.ArgumentMatchers.eq(exchange),
                 org.mockito.ArgumentMatchers.eq(routingKey), message.capture());
         return (EventEnvelope<Map<String, Object>>) message.getValue();
     }

@@ -5,7 +5,7 @@ import lombok.extern.slf4j.Slf4j;
 import org.campuslab.bookings.client.CatalogStockClient;
 import org.campuslab.bookings.config.MessagingProperties;
 import org.campuslab.bookings.entity.Booking;
-import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.campuslab.bookings.messaging.outbox.OutboxWriter;
 import org.springframework.stereotype.Component;
 
 import java.util.HashMap;
@@ -35,7 +35,7 @@ import java.util.Map;
 @Slf4j
 public class BookingCommandProducer {
 
-    private final RabbitTemplate rabbitTemplate;
+    private final OutboxWriter outbox;
     private final MessagingProperties properties;
     private final CatalogStockClient catalog;
 
@@ -73,6 +73,12 @@ public class BookingCommandProducer {
         payload.put("bookingId", booking.getId());
         payload.put("tipo", tipoVoucher);
         payload.put("studentEmail", booking.getStudentEmail());
+        // Datos que se imprimen en el PDF
+        payload.put("studentName", booking.getStudentName());
+        payload.put("resourceName", catalog.name(booking.getResourceId()).orElse(null));
+        payload.put("startTime", String.valueOf(booking.getStartTime()));
+        payload.put("endTime", String.valueOf(booking.getEndTime()));
+        payload.put("purpose", booking.getPurpose());
 
         String topicKey = voucherTopicKey(tipoVoucher);
         if (topicKey != null) {
@@ -97,17 +103,9 @@ public class BookingCommandProducer {
         publish(properties.exchanges().direct(), routingKey, payload);
     }
 
-    // Método común: envuelve el payload en el envelope (type = routing key) y publica al exchange indicado
-    //
-    // Best-effort: igual que con Kafka, si RabbitMQ no está disponible no
-    // debe tumbar el cambio de estado de la reserva que lo disparó.
+    // Método común: envuelve el payload en el envelope (type = routing key) y lo anota en el outbox
     private void publish(String exchange, String routingKey, Map<String, Object> payload) {
-        try {
-            rabbitTemplate.convertAndSend(exchange, routingKey, EventEnvelope.of(routingKey, payload));
-            log.info("Comando RabbitMQ enviado a {} con routingKey={}", exchange, routingKey);
-        } catch (Exception ex) {
-            log.warn("No se pudo enviar comando RabbitMQ a {} con routingKey={}: {}",
-                    exchange, routingKey, ex.getMessage());
-        }
+        outbox.rabbit(exchange, routingKey, EventEnvelope.of(routingKey, payload));
+        log.info("Comando anotado en el outbox: {} con routingKey={}", exchange, routingKey);
     }
 }

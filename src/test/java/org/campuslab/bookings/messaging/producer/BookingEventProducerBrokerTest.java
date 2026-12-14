@@ -2,6 +2,7 @@ package org.campuslab.bookings.messaging.producer;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
@@ -16,6 +17,12 @@ import java.util.UUID;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.campuslab.bookings.messaging.outbox.OutboxMessage;
+import org.campuslab.bookings.messaging.outbox.OutboxRelay;
+import org.campuslab.bookings.messaging.outbox.OutboxRepository;
+import org.campuslab.bookings.messaging.outbox.OutboxWriter;
+import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.context.ApplicationContext;
 import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.clients.admin.TopicDescription;
 import org.apache.kafka.clients.consumer.ConsumerConfig;
@@ -59,6 +66,31 @@ class BookingEventProducerBrokerTest {
             when(provider.current()).thenReturn(new Actor("tec@duocuc.cl", "Rodrigo Muñoz", "TECNICO", "200.1.2.3"));
             return provider;
         }
+
+        // Outbox en memoria: lo que guarda el productor es lo que el relay publica
+        @Bean
+        OutboxRepository outboxRepository() {
+            List<OutboxMessage> pending = new ArrayList<>();
+            OutboxRepository repository = mock(OutboxRepository.class);
+            when(repository.save(any(OutboxMessage.class))).thenAnswer(call -> {
+                OutboxMessage message = call.getArgument(0);
+                if (!pending.contains(message)) pending.add(message);
+                return message;
+            });
+            when(repository.findTop50BySentAtIsNullOrderByIdAsc()).thenAnswer(
+                    call -> pending.stream().filter(m -> m.getSentAt() == null).toList());
+            return repository;
+        }
+
+        @Bean
+        RabbitTemplate rabbitTemplate() {
+            return mock(RabbitTemplate.class);
+        }
+    }
+
+    private static void publish(ApplicationContext context, BookingStatus status) {
+        context.getBean(BookingEventProducer.class).publishBookingEvent(reserva(), status);
+        context.getBean(OutboxRelay.class).publishPending();
     }
 
     @Autowired
@@ -69,7 +101,8 @@ class BookingEventProducerBrokerTest {
         return new ApplicationContextRunner()
                 .withInitializer(new org.springframework.boot.test.context.ConfigDataApplicationContextInitializer())
                 .withConfiguration(AutoConfigurations.of(KafkaAutoConfiguration.class))
-                .withUserConfiguration(Beans.class, KafkaTopicConfig.class, BookingEventProducer.class)
+                .withUserConfiguration(Beans.class, KafkaTopicConfig.class, BookingEventProducer.class,
+                        OutboxWriter.class, OutboxRelay.class)
                 .withPropertyValues(
                         "spring.kafka.bootstrap-servers=" + broker.getBrokersAsString(),
                         "campuslab.kafka.topics.replicas=1",                         // el broker de prueba tiene 1 nodo
@@ -127,7 +160,7 @@ class BookingEventProducerBrokerTest {
     void elEventoLlegaAlBrokerConClaveHeadersYJsonEsperados() {
         runner().run(context -> {
             String topic = context.getBean(org.campuslab.bookings.config.KafkaTopicsProperties.class).bookingsEvents().name();
-            context.getBean(BookingEventProducer.class).publishBookingEvent(reserva(), BookingStatus.APROBADA);
+            publish(context, BookingStatus.APROBADA);
 
             ConsumerRecord<String, String> record = firstRecord(topic);
 
@@ -150,7 +183,6 @@ class BookingEventProducerBrokerTest {
     void todosLosEventosDeUnaReservaCaenEnLaMismaParticionYEnOrden() {
         runner().run(context -> {
             String topic = context.getBean(org.campuslab.bookings.config.KafkaTopicsProperties.class).bookingsEvents().name();
-            BookingEventProducer producer = context.getBean(BookingEventProducer.class);
             // esperar a que el tópico exista con sus 3 particiones antes de publicar
             try (AdminClient admin = AdminClient.create(Map.<String, Object>of("bootstrap.servers", broker.getBrokersAsString()))) {
                 await().atMost(Duration.ofSeconds(20)).untilAsserted(() ->
@@ -158,7 +190,7 @@ class BookingEventProducerBrokerTest {
             }
             List<BookingStatus> flow = List.of(BookingStatus.SOLICITADA, BookingStatus.APROBADA, BookingStatus.EN_PREPARACION,
                     BookingStatus.EN_USO, BookingStatus.DEVUELTA);
-            flow.forEach(status -> producer.publishBookingEvent(reserva(), status));
+            flow.forEach(status -> publish(context, status));
 
             List<ConsumerRecord<String, String>> records = records(topic, flow.size());
 
@@ -176,7 +208,7 @@ class BookingEventProducerBrokerTest {
             // el KafkaAdmin que crea los tópicos no debe retrasar el arranque 30 s esperando un broker que no existe
             assertThat(Duration.ofNanos(System.nanoTime() - start)).isLessThan(Duration.ofSeconds(20));
             org.assertj.core.api.Assertions.assertThatCode(
-                    () -> context.getBean(BookingEventProducer.class).publishBookingEvent(reserva(), BookingStatus.APROBADA))
+                    () -> publish(context, BookingStatus.APROBADA))
                     .doesNotThrowAnyException();
         });
     }
