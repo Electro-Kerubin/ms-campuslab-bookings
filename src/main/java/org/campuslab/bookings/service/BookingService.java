@@ -167,7 +167,7 @@ public class BookingService {
                 rabbitProducer.sendVoucherCommand(actualizada, "VALE_RETIRO");
             }
             case DEVUELTA -> {
-                rabbitProducer.sendEmailCommand(actualizada, "Devolución registrada. Gracias");
+                // El correo de la devolución es el que lleva el acta en PDF
                 rabbitProducer.sendVoucherCommand(actualizada, "ACTA_DEVOLUCION");
             }
             case CANCELADA -> {
