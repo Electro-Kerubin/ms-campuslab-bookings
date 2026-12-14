@@ -78,6 +78,8 @@ spring:
     addresses: ${RABBITMQ_ADDRESSES:}
     username: ${RABBITMQ_USER:campuslab}
     password: ${RABBITMQ_PASSWORD:campuslab}
+    # El outbox marca un comando como enviado solo cuando el broker lo confirma
+    publisher-confirm-type: simple
 
   # --- Seguridad: validación del JWT emitido por Azure AD ---
   security:

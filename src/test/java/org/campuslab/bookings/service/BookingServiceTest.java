@@ -195,7 +195,7 @@ class BookingServiceTest {
 
         service.updateStatus(1L, BookingStatus.DEVUELTA);
 
-        verify(rabbitProducer).sendEmailCommand(booking, "Devolución registrada. Gracias");
+        verify(rabbitProducer, never()).sendEmailCommand(any(), anyString());   // va con el acta en PDF
         verify(rabbitProducer).sendVoucherCommand(booking, "ACTA_DEVOLUCION");
     }
 
